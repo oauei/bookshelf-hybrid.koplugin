@@ -332,8 +332,10 @@ function M.installWidgetPatch()
         if type(book_id) == "number" then book_id = tostring(book_id) end
         local rec_key = (type(book_id) == "string" and book_id ~= "") and ("komga://book/" .. book_id) or nil
 
+        local book_local_path = type(book) == "table" and type(book.local_path) == "string" and book.local_path or nil
         local local_path = (rec_key and downloaded[rec_key])
             or (fp and downloaded[fp])
+            or (book_local_path and not book_local_path:find("^%a+://") and book_local_path)
             or (fp and not fp:find("^%a+://") and fp)
         if type(local_path) ~= "string" or local_path == "" then
             return nil, false
@@ -345,18 +347,21 @@ function M.installWidgetPatch()
 
     -- Hook _openBook for remote hybrid book action dialog
     local orig_openBook = BookshelfWidget._openBook
-    BookshelfWidget._openBook = function(self_w, book, after_open_callback)
+    BookshelfWidget._openBook = function(self_w, book, after_open_callback, ...)
         if type(book) == "table" and isHybridBook(book) then
             local ok_d, Dedup = pcall(require, "lib/hybrid_dedup")
             local downloaded = ok_d and Dedup and Dedup.getDownloadedMap and Dedup.getDownloadedMap() or {}
             local local_path, is_file = resolveLocalHybridPath(book, downloaded)
 
             if is_file then
-                book.filepath = local_path
+                book.local_path = local_path
+                if type(book.filepath) ~= "string" or not book.filepath:find("^komga://") then
+                    book.filepath = local_path
+                end
                 book.downloaded = true
                 book.is_remote = false
                 if self_w._launchReader then
-                    return self_w:_launchReader(local_path, after_open_callback)
+                    return self_w:_launchReader(local_path, after_open_callback, ...)
                 end
             else
                 local ok_hd, HybridDialog = pcall(require, "lib/hybrid_dialog")
@@ -368,7 +373,7 @@ function M.installWidgetPatch()
             end
         end
         if orig_openBook then
-            return orig_openBook(self_w, book, after_open_callback)
+            return orig_openBook(self_w, book, after_open_callback, ...)
         end
     end
 
@@ -402,6 +407,9 @@ function M.installWidgetPatch()
             if not is_file then
                 return true
             end
+            -- When is_file is true, delegate to orig_isRemoteRecord: for 3.1.0 disk paths it returns false;
+            -- for 3.2.0 synthetic "komga://book/..." paths it returns true so Bookshelf never passes a
+            -- komga:// URI to Repo.buildBook/BIM/lfs.attributes (our _openBook resolves book.local_path).
         end
         if orig_isRemoteRecord then
             return orig_isRemoteRecord(self_w, book)
@@ -736,10 +744,51 @@ function M.patchCatalogSettings(Editor)
                 callback = function()
                     UIManager:close(d)
                     d = nil
-                    self_ed:_pickDownloadDir(draft, function()
-                        if on_close then on_close() end
+                    if type(self_ed._pickDownloadDir) == "function" then
+                        self_ed:_pickDownloadDir(draft, function()
+                            if on_close then on_close() end
+                            reopen()
+                        end)
+                        return
+                    end
+                    local ok_fp, Picker = pcall(require, "lib/bookshelf_folder_picker")
+                    if ok_fp and Picker and type(Picker.show) == "function" then
+                        Picker.show{
+                            title     = _("Save downloads to\xE2\x80\xA6"),
+                            over      = (type(self_ed._over) == "function" and self_ed._over({ _("Saves downloads to") })) or nil,
+                            on_cancel = function() reopen() end,
+                            on_pick   = function(picked)
+                                draft.download_dir = picked
+                                if on_close then on_close() end
+                                reopen()
+                            end,
+                        }
+                        return
+                    end
+                    local ok_fc, FileChooser = pcall(require, "ui/widget/filechooser")
+                    local ok_ds, DataStorage = pcall(require, "datastorage")
+                    if ok_fc and FileChooser then
+                        local root_dir = (ok_ds and DataStorage and DataStorage.getDataDir and DataStorage:getDataDir()) or "/"
+                        local fc
+                        fc = FileChooser:new{
+                            title = _("Save downloads to\xE2\x80\xA6"),
+                            path = (type(draft.download_dir) == "string" and draft.download_dir ~= "" and draft.download_dir) or root_dir,
+                            select_directory = true,
+                            callback = function(chosen_dir)
+                                UIManager:close(fc)
+                                if type(chosen_dir) == "string" and chosen_dir ~= "" then
+                                    draft.download_dir = chosen_dir
+                                else
+                                    draft.download_dir = nil
+                                end
+                                if on_close then on_close() end
+                                reopen()
+                            end,
+                        }
+                        UIManager:show(fc)
+                    else
                         reopen()
-                    end)
+                    end
                 end,
             },
         }
@@ -788,92 +837,9 @@ function M.patchEditorShelfStyle(Editor)
 end
 
 function M.installEditorPatch()
-    -- 1. Hook ButtonTable.new to inject the Remote Content toggle on the main shelf editor dialog
-    local ok_bt, ButtonTable = pcall(require, "ui/widget/buttontable")
-    if ok_bt and ButtonTable and not ButtonTable._hybrid_editor_hooked then
-        ButtonTable._hybrid_editor_hooked = true
-        local orig_new = ButtonTable.new
-        ButtonTable.new = function(self_bt, o, ...)
-            o = o or {}
-
-            -- Ensure loaded Editor has _openCatalogSettings and _pickGroupDisplay patched
-            local loaded_ed = package.loaded["lib/bookshelf_chip_editor"]
-            if loaded_ed then
-                M.patchCatalogSettings(loaded_ed)
-                M.patchEditorShelfStyle(loaded_ed)
-            end
-
-            if o.buttons and type(o.buttons) == "table" then
-                local draft_found, apply_preview_fn, rebuild_fn, shelf_row_idx
-                for r_idx, row in ipairs(o.buttons) do
-                    for _, btn in ipairs(row) do
-                        if type(btn) == "table" and type(btn.callback) == "function" then
-                            local cb = btn.callback
-                            for u = 1, 10 do
-                                local un, uv = debug.getupvalue(cb, u)
-                                if not un then break end
-                                if type(uv) == "table" and uv.source and type(uv.source) == "table" and uv.source.kind == "hybrid" then
-                                    draft_found = uv
-                                elseif un == "draft" and type(uv) == "table" then
-                                    draft_found = uv
-                                elseif (un == "applyLivePreview" or un:find("Preview")) and type(uv) == "function" then
-                                    apply_preview_fn = uv
-                                elseif (un == "rebuild" or un:find("rebuild")) and type(uv) == "function" then
-                                    rebuild_fn = uv
-                                end
-                            end
-                            if draft_found then
-                                shelf_row_idx = r_idx
-                                break
-                            end
-                        end
-                    end
-                    if draft_found then break end
-                end
-
-                if draft_found and draft_found.source and draft_found.source.kind == "hybrid" then
-                    local already_has = false
-                    for _, row in ipairs(o.buttons) do
-                        for _, btn in ipairs(row) do
-                            if btn._is_hybrid_remote_mode then
-                                already_has = true
-                                break
-                            end
-                        end
-                        if already_has then break end
-                    end
-
-                    if not already_has then
-                        local remote_btn = {
-                            _is_hybrid_remote_mode = true,
-                            text_func = function()
-                                local s = draft_found.source or {}
-                                if s.remote_mode == "next_book" then
-                                    return _("Remote Content: Next Book")
-                                else
-                                    return _("Remote Content: All Chapters")
-                                end
-                            end,
-                            callback = function()
-                                local s = draft_found.source or {}
-                                local new_mode = (s.remote_mode == "next_book") and "all" or "next_book"
-                                draft_found.source = draft_found.source or {}
-                                draft_found.source.remote_mode = new_mode
-                                M.persistRemoteMode(draft_found, new_mode)
-                                if apply_preview_fn then apply_preview_fn(true) end
-                                if rebuild_fn then rebuild_fn() end
-                            end,
-                        }
-                        local insert_pos = (shelf_row_idx and shelf_row_idx + 1) or #o.buttons
-                        table.insert(o.buttons, insert_pos, { remote_btn })
-                    end
-                end
-            end
-            return orig_new(self_bt, o, ...)
-        end
-    end
-
-    -- 2. Patch Editor immediately if already loaded
+    -- Patch BookshelfChipEditor directly if already loaded or loadable.
+    -- Remote Content is rendered natively via HybridSpec.SPEC.editor_rows (within MAX_EDITOR_ROWS = 3),
+    -- so we do not wrap ButtonTable.new or scrape upvalues (which breaks on Bookshelf 6.6.1's card editor).
     local loaded_ed = package.loaded["lib/bookshelf_chip_editor"]
     if loaded_ed then
         M.patchCatalogSettings(loaded_ed)
@@ -886,7 +852,7 @@ function M.installEditorPatch()
         end
     end
 
-    logger.info("[Hybrid] Hooked BookshelfChipEditor for catalog settings, shelf style, and shelf editor")
+    logger.info("[Hybrid] Hooked BookshelfChipEditor for catalog settings and shelf style")
 end
 
 function M.installShelfRowPatch()

@@ -496,6 +496,7 @@ local function trimBook(book)
         id = valid_id,
         name = asString(book.name),
         seriesId = validateKomgaId(book.seriesId),
+        libraryId = validateKomgaId(book.libraryId),
         seriesTitle = asString(book.seriesTitle),
         oneshot = book.oneshot == true,
         lastModified = asString(book.lastModified),
@@ -533,6 +534,7 @@ local function trimSeries(series)
     local md = asTable(series.metadata) or {}
     return {
         id = valid_id,
+        libraryId = validateKomgaId(series.libraryId),
         title = asString(md.title) or asString(series.name),
         summary = asString(md.summary),
         lastModified = asString(series.lastModified),
@@ -1186,6 +1188,7 @@ local function bookDtoToRecord(dto, fallback_label, fallback_summary, downloaded
         downloaded = local_path ~= nil,
         is_remote = local_path == nil,
         is_komga = true,
+        komga_library_id = validateKomgaId(dto.libraryId),
         source_kind = "hybrid",
         kind = "book",
         komga_book_id = dto.id,
@@ -2336,7 +2339,18 @@ function M.expandSeriesToBooks(source, series_entry, sort_priority, local_folder
     end
 
     if folder_path and ok_r and Repo and Repo.getAll then
-        local_books = Repo.getAll(folder_path, 10000, 0, sort_priority, nil) or {}
+        local raw_local = Repo.getAll(folder_path, 10000, 0, sort_priority, nil, { light_only = true }) or {}
+        -- Shallow-copy so Bookshelf's shared _light_meta_cache entries are never mutated in place
+        for i = 1, #raw_local do
+            local item = raw_local[i]
+            if type(item) == "table" then
+                local copy = {}
+                for k, v in pairs(item) do copy[k] = v end
+                local_books[#local_books + 1] = copy
+            else
+                local_books[#local_books + 1] = item
+            end
+        end
     end
 
     -- 1. Check if Next Book mode:
@@ -2811,6 +2825,7 @@ function M.toKomgaBookDto(book)
     return {
         id = book_id,
         name = book.title or book.display_title or book.filename or book_id,
+        libraryId = validateKomgaId(book.komga_library_id or book.libraryId or (book.komga_dto and book.komga_dto.libraryId)),
         seriesTitle = book.series_name,
         media = { mediaType = mediaType },
         metadata = {
@@ -2835,17 +2850,28 @@ function M.resolveDownloadDestination(book)
     end
 
     local base_dir = nil
+    local use_lib_subfolder = komga and komga.settings and komga.settings.download_to_library_subfolder == true or false
+    local saved_library_names = nil
     if komga and komga.getDownloadDir then
         base_dir = komga:getDownloadDir()
     end
-    if not base_dir or base_dir == "" then
+    if not base_dir or base_dir == "" or (not komga or not komga.settings or type(komga.getLibraryName) ~= "function") then
         pcall(function()
             local DataStorage = require("datastorage")
             local LuaSettings = require("luasettings")
             local s = LuaSettings:open(DataStorage:getSettingsDir() .. "/kokomga.lua")
             if s then
-                local d = s:readSetting("download_dir")
-                if d and d ~= "" then base_dir = d end
+                if not base_dir or base_dir == "" then
+                    local d = s:readSetting("download_dir")
+                    if d and d ~= "" then base_dir = d end
+                end
+                if not (komga and komga.settings) and s:readSetting("download_to_library_subfolder") == true then
+                    use_lib_subfolder = true
+                end
+                local ln_map = s:readSetting("library_names")
+                if type(ln_map) == "table" then
+                    saved_library_names = ln_map
+                end
             end
         end)
     end
@@ -2854,6 +2880,24 @@ function M.resolveDownloadDestination(book)
         base_dir = (ok_hd and HomeDir and HomeDir.get and HomeDir.get())
             or (G_reader_settings and G_reader_settings:readSetting("home_dir"))
             or "/sdcard/koreader"
+    end
+
+    if use_lib_subfolder then
+        local lib_id = validateKomgaId((dto and dto.libraryId) or book.komga_library_id or book.libraryId)
+        local lib_name = book.library_name
+        if (not lib_name or lib_name == "") and lib_id and komga and type(komga.getLibraryName) == "function" then
+            local ok_ln, ln = pcall(komga.getLibraryName, komga, lib_id)
+            if ok_ln and type(ln) == "string" and ln ~= "" then lib_name = ln end
+        end
+        if (not lib_name or lib_name == "") and lib_id and saved_library_names and type(saved_library_names[lib_id]) == "string" then
+            lib_name = saved_library_names[lib_id]
+        end
+        if type(lib_name) == "string" and lib_name ~= "" then
+            local clean_lib = lib_name:gsub('[/%\\%:%*%?%"%<%>%|]', '_'):gsub("%z", ""):gsub("^%.+", "_"):gsub("%.%.+", "_")
+            if clean_lib ~= "" and clean_lib ~= "_" then
+                base_dir = base_dir:gsub("/+$", "") .. "/" .. clean_lib
+            end
+        end
     end
 
     if ok_u and util and util.getSafeFilename then

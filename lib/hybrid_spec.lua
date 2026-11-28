@@ -149,6 +149,7 @@ local SPEC = {
     label = function() return _("Hybrid") end,
     available = function() return true end,
     remote_prefix = "komga://",
+    spines = true,
     sort_default = { { key = "filename", reverse = false } },
 
     pick = function(draft, done)
@@ -223,54 +224,62 @@ local SPEC = {
             return level_index .. ": " .. lbl
         end
 
-        -- Row 1: Sort Priority Levels 1, 2, 3 (3 buttons, matching local shelf)
-        rows[#rows + 1] = {
-            {
-                text = function(d) return sortButtonText(d, 1) end,
-                callback = function(d, done)
-                    local ok_ed, Editor = pcall(require, "lib/bookshelf_chip_editor")
-                    if ok_ed and Editor and Editor._pickSortLevel then
-                        Editor:_pickSortLevel(d, 1, function()
-                            if d.source then d.source.sort_priority = d.sort_priority end
-                            done()
-                        end)
-                    else
-                        done()
-                    end
-                end,
-            },
-            {
-                text = function(d) return sortButtonText(d, 2) end,
-                callback = function(d, done)
-                    local ok_ed, Editor = pcall(require, "lib/bookshelf_chip_editor")
-                    if ok_ed and Editor and Editor._pickSortLevel then
-                        Editor:_pickSortLevel(d, 2, function()
-                            if d.source then d.source.sort_priority = d.sort_priority end
-                            done()
-                        end)
-                    else
-                        done()
-                    end
-                end,
-            },
-            {
-                text = function(d) return sortButtonText(d, 3) end,
-                callback = function(d, done)
-                    local ok_ed, Editor = pcall(require, "lib/bookshelf_chip_editor")
-                    if ok_ed and Editor and Editor._pickSortLevel then
-                        Editor:_pickSortLevel(d, 3, function()
-                            if d.source then d.source.sort_priority = d.sort_priority end
-                            done()
-                        end)
-                    else
-                        done()
-                    end
-                end,
-            },
-        }
+        local function sortSummaryText(d)
+            local sp = d.sort_priority or (d.source and d.source.sort_priority)
+            local lv = sp and sp[1]
+            if not lv or not lv.key then
+                return _("Sort: (none)")
+            end
+            local ok_se, SortEngine = pcall(require, "lib/bookshelf_sort_engine")
+            local k = ok_se and SortEngine and SortEngine.KEYS and SortEngine.KEYS[lv.key]
+            local lbl = (k and (k.short or k.label)) or lv.key
+            if not isDefaultDirection(lv.key, lv.reverse) then
+                lbl = lbl .. " " .. "\xE2\x86\x91"
+            end
+            if #sp > 1 then
+                lbl = lbl .. " +" .. tostring(#sp - 1)
+            end
+            return _("Sort: ") .. lbl
+        end
 
-        -- Row 2: Local Filters, Local Folder Picker, Remote Provider Toggle (3 buttons)
+        -- Row 1: Sort (unified for 6.6.1 _openSort & 6.0.4 _pickSortLevel), Local Filters, Remote Content
         rows[#rows + 1] = {
+            {
+                text = function(d) return sortSummaryText(d) end,
+                callback = function(d, done)
+                    if not d.sort_priority and d.source and d.source.sort_priority then
+                        d.sort_priority = d.source.sort_priority
+                    end
+                    local ok_ed, Editor = pcall(require, "lib/bookshelf_chip_editor")
+                    if ok_ed and Editor and type(Editor._openSort) == "function" then
+                        Editor:_openSort(d, function()
+                            if d.source then d.source.sort_priority = d.sort_priority end
+                            done()
+                        end)
+                    elseif ok_ed and Editor and type(Editor._pickSortLevel) == "function" then
+                        local sort_dlg
+                        local function openLevel(level_idx)
+                            if sort_dlg then UIManager:close(sort_dlg); sort_dlg = nil end
+                            Editor:_pickSortLevel(d, level_idx, function()
+                                if d.source then d.source.sort_priority = d.sort_priority end
+                                done()
+                            end)
+                        end
+                        sort_dlg = ButtonDialog:new{
+                            title = _("Sort Priority"),
+                            buttons = {
+                                { { text = sortButtonText(d, 1), callback = function() openLevel(1) end } },
+                                { { text = sortButtonText(d, 2), callback = function() openLevel(2) end } },
+                                { { text = sortButtonText(d, 3), callback = function() openLevel(3) end } },
+                                { { text = _("Close"), callback = function() if sort_dlg then UIManager:close(sort_dlg); sort_dlg = nil end end } },
+                            },
+                        }
+                        UIManager:show(sort_dlg)
+                    else
+                        done()
+                    end
+                end,
+            },
             {
                 text = function(d)
                     local ok_f, Filter = pcall(require, "lib/bookshelf_filter")
@@ -290,6 +299,30 @@ local SPEC = {
                     end
                 end,
             },
+            {
+                text = function(d)
+                    local s = d.source or {}
+                    if s.remote_mode == "next_book" then
+                        return _("Remote Content: Next Book")
+                    else
+                        return _("Remote Content: All Chapters")
+                    end
+                end,
+                callback = function(d, done)
+                    d.source = d.source or {}
+                    local new_mode = (d.source.remote_mode == "next_book") and "all" or "next_book"
+                    d.source.remote_mode = new_mode
+                    local ok_hp, HybridPatch = pcall(require, "lib/hybrid_patch")
+                    if ok_hp and HybridPatch and type(HybridPatch.persistRemoteMode) == "function" then
+                        pcall(HybridPatch.persistRemoteMode, d, new_mode)
+                    end
+                    done()
+                end,
+            },
+        }
+
+        -- Row 2: Local Folder Picker, Remote Provider Toggle, Remote Target Picker (3 buttons)
+        rows[#rows + 1] = {
             {
                 text = function(d)
                     local p = d.source and d.source.local_folder
@@ -330,10 +363,6 @@ local SPEC = {
                     done()
                 end,
             },
-        }
-
-        -- Row 3: Remote Target Picker, Switch Network, Convert Back Toggle (3 buttons)
-        local row3 = {
             {
                 text = function(d)
                     local s = d.source or {}
@@ -423,6 +452,8 @@ local SPEC = {
             },
         }
 
+        -- Row 3: Switch Network (when bridge present), Convert Back Toggle (<= 3 rows total for MAX_EDITOR_ROWS)
+        local row3 = {}
         local bridge = getBridgePlugin()
         if bridge and bridge.showNetworkProfilesDialog then
             row3[#row3 + 1] = {
@@ -453,29 +484,6 @@ local SPEC = {
         }
 
         rows[#rows + 1] = row3
-
-        -- Row 4: Remote Content (All Series & Chapters vs Next Book)
-        rows[#rows + 1] = {
-            {
-                text = function(d)
-                    local s = d.source or {}
-                    if s.remote_mode == "next_book" then
-                        return _("Remote Content: Next Book")
-                    else
-                        return _("Remote Content: All Chapters")
-                    end
-                end,
-                callback = function(d, done)
-                    local s = d.source or {}
-                    if s.remote_mode == "next_book" then
-                        s.remote_mode = "all"
-                    else
-                        s.remote_mode = "next_book"
-                    end
-                    done()
-                end,
-            },
-        }
 
         return rows
     end,
@@ -685,27 +693,56 @@ local SPEC = {
         filter = filter or {}
         sort_priority = sort_priority or { { key = "filename", reverse = false } }
 
-        -- 1. Fetch local records
+        -- 1. Fetch local records (light_only = true avoids MAX_HYDRATE = 512 clamp on 6.0.4 and 6.6.1;
+        --    shallow-copy every record so Bookshelf's shared _light_meta_cache is never mutated in place;
+        --    visible page slice is lazily hydrated below via Repo.buildBookMeta)
+        local function shallowCopyLightRecords(src_list)
+            if type(src_list) ~= "table" then return {} end
+            local out = {}
+            for i = 1, #src_list do
+                local item = src_list[i]
+                if type(item) == "table" then
+                    local copy = {}
+                    for k, v in pairs(item) do
+                        copy[k] = v
+                    end
+                    if type(item.first_book) == "table" then
+                        local fb_copy = {}
+                        for fk, fv in pairs(item.first_book) do
+                            fb_copy[fk] = fv
+                        end
+                        copy.first_book = fb_copy
+                    end
+                    out[#out + 1] = copy
+                else
+                    out[#out + 1] = item
+                end
+            end
+            return out
+        end
+
         t_step = nowMs()
         local local_books = {}
         if is_komga_series or is_opds_series then
             if folder_path then
-                local_books = Repo.getAll(
+                local_books = shallowCopyLightRecords(Repo.getAll(
                     folder_path,
                     1000000,
                     0,
                     sort_priority,
-                    nil
-                ) or {}
+                    nil,
+                    { light_only = true }
+                ))
             end
         else
-            local_books = Repo.getAll(
+            local_books = shallowCopyLightRecords(Repo.getAll(
                 folder_path,
                 1000000,
                 0,
                 sort_priority,
-                filter
-            ) or {}
+                filter,
+                { light_only = true }
+            ))
         end
 
         -- Apply filter to local books if active at the top level
@@ -949,8 +986,57 @@ local SPEC = {
         local off = offset or 0
         local lim = limit or total
         local page = {}
+        local ok_pr, PageRepo = pcall(require, "lib/bookshelf_book_repository")
+        PageRepo = ok_pr and PageRepo or nil
+        local page_is_spine = (PageRepo and PageRepo.spine_light == true)
         for i = off + 1, math.min(off + lim, total) do
             local rec = merged[i]
+            -- Lazily hydrate local light records (and local folder first_book) on the visible page slice only
+            if type(rec) == "table" and not page_is_spine and not rec._hybrid_hydrated
+                and PageRepo and type(PageRepo.buildBookMeta) == "function"
+            then
+                local is_local_folder = (rec.kind == "folder" or rec.is_folder) and not rec.is_opds_nav
+                if is_local_folder and type(rec.first_book) == "table"
+                    and not rec.cover_image_path and not rec.cover_bb
+                    and not rec.first_book.cover_bb and not rec.first_book.cover_image_path
+                then
+                    local fb = rec.first_book
+                    local fb_fp = (type(fb.local_path) == "string" and not fb.local_path:find("^%a+://") and fb.local_path)
+                        or (type(fb.filepath) == "string" and not fb.filepath:find("^%a+://") and fb.filepath)
+                        or (type(fb.fp) == "string" and not fb.fp:find("^%a+://") and fb.fp)
+                    if fb_fp then
+                        local ok_bm, full_meta = pcall(PageRepo.buildBookMeta, fb_fp)
+                        if ok_bm and type(full_meta) == "table" then
+                            local fb_copy = {}
+                            for k, v in pairs(fb) do fb_copy[k] = v end
+                            for k, v in pairs(full_meta) do
+                                if fb_copy[k] == nil or k == "cover_bb" or k == "cover_image_path" or k == "has_cover" then
+                                    fb_copy[k] = v
+                                end
+                            end
+                            rec.first_book = fb_copy
+                        end
+                        rec._hybrid_hydrated = true
+                    end
+                elseif not is_local_folder and not rec.is_opds_nav
+                    and not rec.is_remote and not rec.cover_bb and not rec.cover_image_path
+                then
+                    local local_fp = (type(rec.local_path) == "string" and not rec.local_path:find("^%a+://") and rec.local_path)
+                        or (type(rec.filepath) == "string" and not rec.filepath:find("^%a+://") and rec.filepath)
+                        or (type(rec.fp) == "string" and not rec.fp:find("^%a+://") and rec.fp)
+                    if local_fp then
+                        local ok_bm, full_meta = pcall(PageRepo.buildBookMeta, local_fp)
+                        if ok_bm and type(full_meta) == "table" then
+                            for k, v in pairs(full_meta) do
+                                if rec[k] == nil or k == "cover_bb" or k == "cover_image_path" or k == "has_cover" then
+                                    rec[k] = v
+                                end
+                            end
+                        end
+                        rec._hybrid_hydrated = true
+                    end
+                end
+            end
             if not rec.cover_image_path then
                 local is_rec_book = rec.komga_book_id ~= nil or rec.kind == "book"
                 if not is_rec_book and (rec.is_folder or rec.is_opds_nav or rec.komga_series_id) then

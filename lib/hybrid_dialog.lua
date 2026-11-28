@@ -47,6 +47,7 @@ local function getDownloadedPath(book)
 
     local p = (rec_key and downloaded[rec_key])
         or (type(book.filepath) == "string" and downloaded[book.filepath])
+        or (type(book.local_path) == "string" and not book.local_path:find("^%a+://") and book.local_path)
         or (type(book.filepath) == "string" and not book.filepath:find("^%a+://") and book.filepath)
 
     if isSafeAbsPath(p) then
@@ -249,7 +250,10 @@ function M.startDownload(book, widget, opts)
                 return
             end
 
-            book.filepath = downloaded_path
+            book.local_path = downloaded_path
+            if type(book.filepath) ~= "string" or not book.filepath:find("^komga://") then
+                book.filepath = downloaded_path
+            end
             book.downloaded = true
             book.is_remote = false
 
@@ -299,7 +303,10 @@ function M.startDownload(book, widget, opts)
                 logger.err("[Hybrid] Background download returned invalid path for", title)
                 return
             end
-            book.filepath = path
+            book.local_path = path
+            if type(book.filepath) ~= "string" or not book.filepath:find("^komga://") then
+                book.filepath = path
+            end
             book.downloaded = true
             book.is_remote = false
 
@@ -464,6 +471,7 @@ function M.confirmDelete(book, local_path, widget)
             if success then
                 book.downloaded = false
                 book.is_remote = true
+                book.local_path = nil
                 local bid = getBookId(book)
                 if bid then
                     book.filepath = "komga://book/" .. bid
