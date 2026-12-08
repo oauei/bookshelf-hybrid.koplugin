@@ -188,7 +188,6 @@ local SPEC = {
 
     editor_rows = function(draft)
         local rows = {}
-        local src = draft.source or {}
         local ok_ffi, ffiutil = pcall(require, "ffi/util")
         local T = (ok_ffi and ffiutil and ffiutil.template) or function(str, ...)
             local args = { ... }
@@ -458,7 +457,7 @@ local SPEC = {
         if bridge and bridge.showNetworkProfilesDialog then
             row3[#row3 + 1] = {
                 text = _("Switch Network…"),
-                callback = function(d, done)
+                callback = function(_d, done)
                     bridge.showNetworkProfilesDialog(function()
                         done()
                     end)
@@ -774,11 +773,11 @@ local SPEC = {
         -- 2. Fetch all remote records
         phases.repo_getAll = nowMs() - t_step
         t_step = nowMs()
-        local remote_books, _remote_total
+        local remote_books
         if is_komga_series or is_opds_series then
-            remote_books, _remote_total = Remote.fetchRemote(source, nil, drill, is_spine)
+            remote_books = Remote.fetchRemote(source, nil, drill, is_spine)
         else
-            remote_books, _remote_total = Remote.fetchRemote(source, folder_path, drill, false)
+            remote_books = Remote.fetchRemote(source, folder_path, drill, false)
         end
         remote_books = remote_books or {}
 
@@ -816,13 +815,11 @@ local SPEC = {
                 if Remote and Remote.purgeDeletedSeries then
                     Remote.purgeDeletedSeries(sid, s_label)
                 end
-                local ok_ui, UIManager = pcall(require, "ui/uimanager")
-                local ok_notif, Notification = pcall(require, "ui/widget/notification")
-                if ok_ui and UIManager and ok_notif and Notification then
+                if UIManager and Notification then
                     UIManager:show(Notification:new{ text = _("Series no longer exists on Komga; returning to shelf.") })
                 end
                 -- Auto-eject asynchronously via nextTick so we do not re-enter _rebuild mid-fetch
-                if ok_ui and UIManager and UIManager.nextTick then
+                if UIManager and UIManager.nextTick then
                     UIManager:nextTick(function()
                         for _, mod in ipairs({ "apps/filemanager/filemanager", "apps/reader/readerui" }) do
                             local ok_m, m = pcall(require, mod)
@@ -951,10 +948,9 @@ local SPEC = {
             if not ok_s then
                 logger.warn("[Hybrid] series table.sort failed: " .. tostring(s_err))
             end
-        elseif is_spine then
+        elseif not is_spine and ok_se and SortEngine and SortEngine.chainedComparator and sort_priority and #sort_priority > 0 then
             -- Spines mode: sections stay grouped, books are ordered within their section
             -- (mirroring Repo.getFolderSections). No cross-section reordering.
-        elseif ok_se and SortEngine and SortEngine.chainedComparator and sort_priority and #sort_priority > 0 then
             local ok_s = pcall(table.sort, merged, SortEngine.chainedComparator(sort_priority))
             if not ok_s then
                 pcall(table.sort, merged, function(a, b)
@@ -1136,9 +1132,7 @@ local SPEC = {
                             if Remote and Remote.purgeDeletedSeries then
                                 Remote.purgeDeletedSeries(series_id, s_label)
                             end
-                            local ok_ui, UIManager = pcall(require, "ui/uimanager")
-                            local ok_notif, Notification = pcall(require, "ui/widget/notification")
-                            if ok_ui and UIManager and ok_notif and Notification then
+                            if UIManager and Notification then
                                 UIManager:show(Notification:new{ text = _("Series no longer exists on Komga; removed from shelf.") })
                             end
                             return nil
@@ -1326,9 +1320,7 @@ local SPEC = {
                 else
                     Remote.getAllSeriesRecords(source, false, false)
                 end
-                local ok_ui, UIManager = pcall(require, "ui/uimanager")
-                local ok_notif, Notification = pcall(require, "ui/widget/notification")
-                if ok_ui and UIManager and ok_notif and Notification then
+                if UIManager and Notification then
                     UIManager:show(Notification:new{ text = _("Server unreachable · Showing cached books") })
                 end
                 if done then done() end
@@ -1433,8 +1425,7 @@ function M.installSourceForwarding()
             if id == "komga" or id == "opds" then
                 logger.info("[Hybrid] Forwarding sourceChanged(" .. tostring(id) .. ") -> Sources.changed('hybrid')")
                 debugLog("[FORWARD] sourceChanged(" .. tostring(id) .. ") -> Sources.changed('hybrid')")
-                local ok_ui, UIManager = pcall(require, "ui/uimanager")
-                if ok_ui and UIManager and UIManager.nextTick then
+                if UIManager and UIManager.nextTick then
                     UIManager:nextTick(function()
                         Sources.changed("hybrid")
                     end)

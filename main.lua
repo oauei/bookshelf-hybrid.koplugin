@@ -98,7 +98,7 @@ function HybridPlugin:init()
     checkStartupLaunch(self)
 end
 
-function HybridPlugin:addToMainMenu(menu_items)
+function HybridPlugin:addToMainMenu(_menu_items)
     -- Ensure registration and patches whenever main menu builds
     Patch.installAll()
     HybridSpec.installSourceForwarding()

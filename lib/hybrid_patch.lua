@@ -223,7 +223,6 @@ function M.installWidgetPatch()
                                     Remote.purgeDeletedSeries(sid, tip.label)
                                 end
                                 -- Auto-eject: defer drill-pop to nextTick to avoid mutating widget state mid-rebuild
-                                local ok_ui, UIManager = pcall(require, "ui/uimanager")
                                 local ok_notif, Notification = pcall(require, "ui/widget/notification")
                                 local function resetDrill()
                                     self_w._drilldown_path = {}
@@ -231,11 +230,11 @@ function M.installWidgetPatch()
                                     if self_w._syncPageFromCursor then
                                         self_w:_syncPageFromCursor()
                                     end
-                                    if ok_ui and UIManager and ok_notif and Notification then
+                                    if UIManager and ok_notif and Notification then
                                         UIManager:show(Notification:new{ text = _("Series no longer exists on Komga; returning to shelf.") })
                                     end
                                 end
-                                if ok_ui and UIManager and UIManager.nextTick then
+                                if UIManager and UIManager.nextTick then
                                     UIManager:nextTick(resetDrill)
                                 else
                                     resetDrill()
@@ -290,7 +289,8 @@ function M.installWidgetPatch()
         local TabModel = require("lib/bookshelf_tab_model")
         local tabs = TabModel.load()
         local found = false
-        for _i, t in ipairs(tabs) do
+        for i = 1, #tabs do
+            local t = tabs[i]
             if t.id == self_w.chip and t.source and t.source.kind == "hybrid" then
                 t.source.feed_url = feed_url
                 t.source.feed_label = feed_url and label or nil
@@ -502,7 +502,8 @@ function M.persistRemoteMode(draft, new_mode)
 
         -- Match 1: draft.id
         if draft.id then
-            for _, t in ipairs(tabs) do
+            for i = 1, #tabs do
+            local t = tabs[i]
                 if t.id == draft.id then
                     matched_tab = t
                     break
@@ -516,7 +517,8 @@ function M.persistRemoteMode(draft, new_mode)
                 local ok, m = pcall(require, mod)
                 local bw = ok and m and m.instance and m.instance.bookshelf
                 if bw and bw.chip then
-                    for _, t in ipairs(tabs) do
+                    for i = 1, #tabs do
+            local t = tabs[i]
                         if t.id == bw.chip then
                             matched_tab = t
                             break
@@ -543,7 +545,8 @@ function M.persistRemoteMode(draft, new_mode)
                 return false
             end
 
-            for _, t in ipairs(tabs) do
+            for i = 1, #tabs do
+            local t = tabs[i]
                 if t.source and t.source.kind == "hybrid" then
                     if t.source == draft.source then
                         matched_tab = t
@@ -1046,15 +1049,12 @@ end
 function M.installStartupPatch()
     local ok_w, BookshelfWidget = pcall(require, "lib/bookshelf_widget")
     if ok_w and BookshelfWidget and BookshelfWidget._openGearMenu and not BookshelfWidget._hybrid_gear_patched then
-        local orig_openGearMenu = BookshelfWidget._openGearMenu
         BookshelfWidget._openGearMenu = function(self_w)
-            local ButtonDialog = require("ui/widget/buttondialog")
             local bw = self_w
             local dialog
             local function closing(fn)
                 return function()
                     if fn then fn() end
-                    local UIManager = require("ui/uimanager")
                     UIManager:close(dialog)
                 end
             end
@@ -1085,7 +1085,6 @@ function M.installStartupPatch()
                                 local ok_notif, Notification = pcall(require, "ui/widget/notification")
                                 local msg = new_val and _("Bookshelf will launch on startup")
                                                      or _("Bookshelf startup launch disabled")
-                                local UIManager = require("ui/uimanager")
                                 if ok_notif and Notification then
                                     UIManager:show(Notification:new{ text = msg })
                                 else
@@ -1112,7 +1111,6 @@ function M.installStartupPatch()
                     },
                 },
             }
-            local UIManager = require("ui/uimanager")
             UIManager:show(dialog)
         end
         BookshelfWidget._hybrid_gear_patched = true
@@ -1298,7 +1296,7 @@ function M.installSpineShelfPatch()
     -- 4. Hook Komga and OPDS specs for Spines shelf expansion
         local ok_s, Sources = pcall(require, "lib/bookshelf_sources")
         if ok_s and Sources then
-            local function wrapSpec(kind, spec)
+            local function wrapSpec(_kind, spec)
                 if not spec or spec._spine_wrapped then return end
                 spec._spine_wrapped = true
                 local orig_fetch = spec.fetch

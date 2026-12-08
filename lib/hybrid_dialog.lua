@@ -63,12 +63,10 @@ end
 -- 1. Main Book Action Dialog
 -- ---------------------------------------------------------------------------
 
-function M.showBookActionDialog(book, widget, after_open_callback, opts)
+function M.showBookActionDialog(book, widget, after_open_callback, _opts)
     if not book then return end
-    opts = opts or {}
 
     local title = getBookTitle(book)
-    local book_id = getBookId(book)
     local local_path = getDownloadedPath(book)
     local is_downloaded = local_path ~= nil
 

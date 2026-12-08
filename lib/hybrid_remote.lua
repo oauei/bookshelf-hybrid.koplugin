@@ -717,7 +717,7 @@ function M.purgeDeletedSeries(series_id, series_title)
         local pages = s:readSetting("pages")
         if pages then
             local pages_mod = false
-            for pkey, pentry in pairs(pages) do
+            for _, pentry in pairs(pages) do
                 if pentry and pentry.items and type(pentry.items) == "table" then
                     local new_items = {}
                     local p_mod = false
@@ -753,7 +753,7 @@ function M.purgeDeletedSeries(series_id, series_title)
         local all_s = s:readSetting("all_series")
         if all_s then
             local as_mod = false
-            for lib_key, lentry in pairs(all_s) do
+            for _, lentry in pairs(all_s) do
                 if lentry and lentry.items and type(lentry.items) == "table" then
                     local new_items = {}
                     local l_mod = false
@@ -1566,7 +1566,7 @@ function M.scheduleKomgaCovers(records)
     end
 end
 
-function M.getActiveQueue(source)
+function M.getActiveQueue(_source)
     local cached_entry = nil
     local fetched_at = 0
     pcall(function()
@@ -1704,7 +1704,7 @@ function M.getActiveBookForSeries(source, series_id, series_label)
     if series_label and series_label ~= "" then
         local label_key = Dedup.nameKey(series_label)
         if label_key then
-            for sid, book_dto in pairs(queue.by_series) do
+            for _, book_dto in pairs(queue.by_series) do
                 local title_key = Dedup.nameKey(book_dto.seriesTitle or "")
                 if title_key and Dedup.nameKeysMatch(label_key, title_key) then
                     return book_dto
@@ -1906,7 +1906,6 @@ function M.getAllSeries(source, force_refresh)
                 cached_entry = all_items
                 _mem_all_series[lib_key] = { fetched_at = os.time(), items = all_items }
                 safeCall("getAllSeries.persist", function()
-                    local DataStorage = require("datastorage")
                     local LuaSettings = require("luasettings")
                     local s = LuaSettings:open(DataStorage:getSettingsDir() .. "/kokomga_bookshelf.lua")
                     if s then
@@ -1946,7 +1945,7 @@ function M.getAllSeries(source, force_refresh)
     return cached_entry or {}
 end
 
-function M.getAllSeriesRecords(source, is_spine, force_refresh)
+function M.getAllSeriesRecords(source, _is_spine, force_refresh)
     local series_list = M.getAllSeries(source, force_refresh)
     if not series_list or #series_list == 0 then
         -- Fallback: check if stock kokomga has anything in pages if all_series was empty (e.g. offline first run)
@@ -2221,7 +2220,7 @@ local function fetchAndMapSeriesBooks(opts)
 
     if check_spine_light then
         local ok_r, Repo = pcall(require, "lib/bookshelf_book_repository")
-        if (Repo and Repo.spine_light == true) and (not cached_items or #cached_items == 0) and allow_network ~= true then
+        if (ok_r and Repo and Repo.spine_light == true) and (not cached_items or #cached_items == 0) and allow_network ~= true then
             can_fetch = false
         end
     end
@@ -2373,7 +2372,7 @@ function M.expandSeriesToBooks(source, series_entry, sort_priority, local_folder
             remote_books = { rec }
         end
 
-        local merged_books = {}
+        local merged_books
         if #local_books > 0 and #remote_books > 0 then
             merged_books = Dedup.mergeRecords(local_books, remote_books, active_dto)
         elseif #local_books > 0 then
@@ -2684,7 +2683,7 @@ function M.getKomgaFolderRecords(source, folder_path)
         series_id = series_id,
     }
 
-    local books, total = M.getKomgaRecords(source, drill)
+    local books = M.getKomgaRecords(source, drill)
     return books, false
 end
 
