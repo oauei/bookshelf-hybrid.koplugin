@@ -186,7 +186,7 @@ local SPEC = {
         done()
     end,
 
-    editor_rows = function(draft)
+    editor_rows = function(_draft)
         local rows = {}
         local ok_ffi, ffiutil = pcall(require, "ffi/util")
         local T = (ok_ffi and ffiutil and ffiutil.template) or function(str, ...)
