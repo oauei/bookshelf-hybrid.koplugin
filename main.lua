@@ -116,7 +116,7 @@ function HybridPlugin:onReaderReady()
     checkStartupLaunch(self)
 end
 
-function HybridPlugin:onCloseDocument()
+function HybridPlugin.onCloseDocument()
     local ok_ui, UIManager = pcall(require, "ui/uimanager")
     if ok_ui and UIManager and UIManager.nextTick then
         UIManager:nextTick(function()
