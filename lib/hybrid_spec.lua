@@ -1426,9 +1426,18 @@ local function isReaderActive()
     return ok_r and ReaderUI and ReaderUI.instance ~= nil
 end
 
+local function isBookshelfHidden()
+    local ok_fm, FileManager = pcall(require, "apps/filemanager/filemanager")
+    local bs = ok_fm and FileManager and FileManager.instance and FileManager.instance.bookshelf
+    if bs and type(bs._isShowing) == "function" then
+        return not bs:_isShowing()
+    end
+    return false
+end
+
 function M.flushPendingSourceRefresh()
     if not _pending_source_refresh then return false end
-    if isReaderActive() then return false end
+    if isReaderActive() or isBookshelfHidden() then return false end
     _pending_source_refresh = false
     local ok_s, Sources = pcall(require, "lib/bookshelf_sources")
     if ok_s and Sources and type(Sources.changed) == "function" then
@@ -1446,16 +1455,16 @@ function M.installSourceForwarding()
         _source_forwarder_installed = true
         Sources.onChanged("hybrid_forwarder", function(id)
             if id == "komga" or id == "opds" then
-                if isReaderActive() then
+                if isReaderActive() or isBookshelfHidden() then
                     _pending_source_refresh = true
-                    debugLog("[FORWARD] deferred sourceChanged(" .. tostring(id) .. ") while reader active")
+                    debugLog("[FORWARD] deferred sourceChanged(" .. tostring(id) .. ") while reader active/bookshelf hidden")
                     return
                 end
                 logger.info("[Hybrid] Forwarding sourceChanged(" .. tostring(id) .. ") -> Sources.changed('hybrid')")
                 debugLog("[FORWARD] sourceChanged(" .. tostring(id) .. ") -> Sources.changed('hybrid')")
                 if UIManager and UIManager.nextTick then
                     UIManager:nextTick(function()
-                        if isReaderActive() then
+                        if isReaderActive() or isBookshelfHidden() then
                             _pending_source_refresh = true
                             return
                         end

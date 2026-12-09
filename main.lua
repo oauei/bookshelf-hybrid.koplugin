@@ -116,14 +116,23 @@ function HybridPlugin:onReaderReady()
     checkStartupLaunch(self)
 end
 
+local _close_flush_timer = nil
+
 function HybridPlugin.onCloseDocument()
     local ok_ui, UIManager = pcall(require, "ui/uimanager")
-    if ok_ui and UIManager and UIManager.nextTick then
-        UIManager:nextTick(function()
+    if ok_ui and UIManager and UIManager.scheduleIn then
+        if _close_flush_timer and UIManager.unschedule then
+            pcall(UIManager.unschedule, UIManager, _close_flush_timer)
+        end
+        _close_flush_timer = function()
+            _close_flush_timer = nil
             if HybridSpec.flushPendingSourceRefresh then
                 HybridSpec.flushPendingSourceRefresh()
             end
-        end)
+        end
+        -- Delay 1.0s so chapter-to-chapter transitions open the next book first (leaving ReaderUI active)
+        -- and skip rebuilding the hidden Bookshelf altogether.
+        UIManager:scheduleIn(1.0, _close_flush_timer)
     elseif HybridSpec.flushPendingSourceRefresh then
         HybridSpec.flushPendingSourceRefresh()
     end
