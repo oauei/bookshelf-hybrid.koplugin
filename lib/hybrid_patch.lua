@@ -843,19 +843,18 @@ function M.installEditorPatch()
     -- Patch BookshelfChipEditor directly if already loaded or loadable.
     -- Remote Content is rendered natively via HybridSpec.SPEC.editor_rows (within MAX_EDITOR_ROWS = 3),
     -- so we do not wrap ButtonTable.new or scrape upvalues (which breaks on Bookshelf 6.6.1's card editor).
-    local loaded_ed = package.loaded["lib/bookshelf_chip_editor"]
-    if loaded_ed then
-        M.patchCatalogSettings(loaded_ed)
-        M.patchEditorShelfStyle(loaded_ed)
-    else
-        local ok_ed, Editor = pcall(require, "lib/bookshelf_chip_editor")
-        if ok_ed and Editor then
-            M.patchCatalogSettings(Editor)
-            M.patchEditorShelfStyle(Editor)
-        end
+    local ed = package.loaded["lib/bookshelf_chip_editor"]
+    if not ed then
+        local ok_ed, loaded = pcall(require, "lib/bookshelf_chip_editor")
+        if ok_ed and loaded then ed = loaded end
     end
-
-    logger.info("[Hybrid] Hooked BookshelfChipEditor for catalog settings and shelf style")
+    if not ed then return end
+    local already_patched = (ed._hybrid_catalog_patched == true and ed._hybrid_shelf_style_patched == true)
+    M.patchCatalogSettings(ed)
+    M.patchEditorShelfStyle(ed)
+    if not already_patched then
+        logger.info("[Hybrid] Hooked BookshelfChipEditor for catalog settings and shelf style")
+    end
 end
 
 function M.installShelfRowPatch()

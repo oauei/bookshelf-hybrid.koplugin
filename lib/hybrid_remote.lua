@@ -1253,6 +1253,23 @@ local function isModalOrMenuOpen(UIManager)
     return false
 end
 
+local function isReaderActive()
+    local ok_r, ReaderUI = pcall(require, "apps/reader/readerui")
+    return ok_r and ReaderUI and ReaderUI.instance ~= nil
+end
+
+local function isHealthReachableForCovers()
+    local ok_h, Health = pcall(require, "lib/bridge_health")
+    if not (ok_h and Health) then return true end
+    if Health.isReachableFast then
+        return Health.isReachableFast()
+    end
+    if Health.isServerReachable then
+        return Health.isServerReachable()
+    end
+    return true
+end
+
 local function scheduleRepaint(immediate)
     if _repaint_scheduled and not immediate then return end
     local ok_ui, UIManager = pcall(require, "ui/uimanager")
@@ -1278,6 +1295,9 @@ local function scheduleRepaint(immediate)
             _repaint_scheduled = false
             flushCoverMetadata()
             M.clearCoverPathCache()
+            -- Do not fire Sources.changed("hybrid") while ReaderUI is active: rebuilding
+            -- the hidden shelf re-triggers scheduleKomgaCovers and causes a cover storm during reading.
+            if isReaderActive() then return end
             local ok_s, Sources = pcall(require, "lib/bookshelf_sources")
             if ok_s and Sources and Sources.changed then
                 safeCall("scheduleRepaint.Sources.changed", Sources.changed, "hybrid")
@@ -1288,6 +1308,7 @@ local function scheduleRepaint(immediate)
         _repaint_scheduled = false
         flushCoverMetadata()
         M.clearCoverPathCache()
+        if isReaderActive() then return end
         local ok_s, Sources = pcall(require, "lib/bookshelf_sources")
         if ok_s and Sources and Sources.changed then
             safeCall("scheduleRepaint.Sources.changed", Sources.changed, "hybrid")
@@ -1298,7 +1319,7 @@ end
 local _covers_downloaded_in_batch = 0
 local processNextCover
 
-local function abortCoverQueue(_reason)
+local function abortCoverQueue(reason)
     -- Clear queued/in-flight markers so aborted covers remain retryable after reconnect
     for _, item in ipairs(_komga_covers_queue) do
         if item and item.key and _komga_covers_attempts[item.key] and _komga_covers_attempts[item.key].state == "queued" then
@@ -1311,7 +1332,15 @@ local function abortCoverQueue(_reason)
     flushCoverMetadata()
     if _covers_downloaded_in_batch > 0 then
         _covers_downloaded_in_batch = 0
-        scheduleRepaint(true)
+        if reason ~= "reader_active" and not isReaderActive() then
+            scheduleRepaint(true)
+        end
+    end
+end
+
+function M.pauseCoverQueue()
+    if #_komga_covers_queue > 0 or _komga_queue_running then
+        abortCoverQueue("reader_active")
     end
 end
 
@@ -1378,6 +1407,11 @@ local function markCoverQueued(key)
 end
 
 processNextCover = function()
+    if isReaderActive() then
+        abortCoverQueue("reader_active")
+        return
+    end
+
     if #_komga_covers_queue == 0 then
         _komga_queue_running = false
         flushCoverMetadata()
@@ -1394,8 +1428,7 @@ processNextCover = function()
         return
     end
 
-    local ok_h, Health = pcall(require, "lib/bridge_health")
-    if ok_h and Health and Health.isServerReachable and not Health.isServerReachable() then
+    if not isHealthReachableForCovers() then
         abortCoverQueue("unreachable")
         return
     end
@@ -1496,13 +1529,13 @@ end
 
 function M.scheduleKomgaCovers(records)
     if not records or #records == 0 then return end
+    if isReaderActive() then return end
     local ok_net, NetworkMgr = pcall(require, "ui/network/manager")
     if ok_net and NetworkMgr and NetworkMgr.isConnected and not NetworkMgr:isConnected() then
         return
     end
 
-    local ok_h, Health = pcall(require, "lib/bridge_health")
-    if ok_h and Health and Health.isServerReachable and not Health.isServerReachable() then
+    if not isHealthReachableForCovers() then
         return
     end
 
@@ -2821,12 +2854,32 @@ function M.toKomgaBookDto(book)
     elseif ext == "epub" then mediaType = "application/epub+zip"
     elseif ext == "cbr" then mediaType = "application/x-rar"
     end
+    local pages_count = tonumber(book.pages or book.page_count or book.pagesCount)
+    if not (pages_count and pages_count >= 1) then
+        pages_count = nil
+    else
+        pages_count = math.floor(pages_count)
+    end
+    local read_progress = nil
+    if book.status == "complete" or book.read_status == "complete" or book.is_completed == true then
+        read_progress = { completed = true, page = pages_count }
+    else
+        local pf = tonumber(book.percent_finished)
+        if pf and pf > 0 and pf < 1 and pages_count then
+            local est_page = math.floor(pf * pages_count + 0.5)
+            if est_page < 1 then est_page = 1 end
+            if pages_count > 1 and est_page >= pages_count then est_page = pages_count - 1 end
+            read_progress = { page = est_page, completed = false }
+        end
+    end
     return {
         id = book_id,
         name = book.title or book.display_title or book.filename or book_id,
         libraryId = validateKomgaId(book.komga_library_id or book.libraryId or (book.komga_dto and book.komga_dto.libraryId)),
         seriesTitle = book.series_name,
-        media = { mediaType = mediaType },
+        media = { mediaType = mediaType, pagesCount = pages_count },
+        readProgress = read_progress,
+        percent_finished = (not read_progress and tonumber(book.percent_finished)) or nil,
         metadata = {
             title = book.title or book.display_title,
             number = book.series_num or book.number,
@@ -3207,6 +3260,13 @@ function M.registerDownloadedBook(book, local_path)
     if Dedup and Dedup.invalidateDownloadedMap then
         Dedup.invalidateDownloadedMap()
     end
+
+    pcall(function()
+        local ok_rs, ReflowSync = pcall(require, "lib/bridge_reflow_sync")
+        if ok_rs and ReflowSync and ReflowSync.seedDownloadProgress then
+            ReflowSync.seedDownloadProgress(local_path, book.komga_dto or book)
+        end
+    end)
 end
 
 function M.deleteDownloadedBook(book, local_path)

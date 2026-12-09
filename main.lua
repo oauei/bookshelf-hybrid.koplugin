@@ -106,6 +106,10 @@ function HybridPlugin:addToMainMenu(_menu_items)
 end
 
 function HybridPlugin:onReaderReady()
+    local ok_rem, Remote = pcall(require, "lib/hybrid_remote")
+    if ok_rem and Remote and Remote.pauseCoverQueue then
+        pcall(Remote.pauseCoverQueue)
+    end
     Patch.installAll()
     HybridSpec.installSourceForwarding()
     self:registerWithBookshelf()
