@@ -116,4 +116,17 @@ function HybridPlugin:onReaderReady()
     checkStartupLaunch(self)
 end
 
+function HybridPlugin:onCloseDocument()
+    local ok_ui, UIManager = pcall(require, "ui/uimanager")
+    if ok_ui and UIManager and UIManager.nextTick then
+        UIManager:nextTick(function()
+            if HybridSpec.flushPendingSourceRefresh then
+                HybridSpec.flushPendingSourceRefresh()
+            end
+        end)
+    elseif HybridSpec.flushPendingSourceRefresh then
+        HybridSpec.flushPendingSourceRefresh()
+    end
+end
+
 return HybridPlugin

@@ -1418,15 +1418,47 @@ SPEC.fetch = function(source, drill, offset, limit)
     return unpack(packed, 2, table.maxn(packed))
 end
 
+local _pending_source_refresh = false
+local _source_forwarder_installed = false
+
+local function isReaderActive()
+    local ok_r, ReaderUI = pcall(require, "apps/reader/readerui")
+    return ok_r and ReaderUI and ReaderUI.instance ~= nil
+end
+
+function M.flushPendingSourceRefresh()
+    if not _pending_source_refresh then return false end
+    if isReaderActive() then return false end
+    _pending_source_refresh = false
+    local ok_s, Sources = pcall(require, "lib/bookshelf_sources")
+    if ok_s and Sources and type(Sources.changed) == "function" then
+        logger.info("[Hybrid] Flushing deferred Sources.changed('hybrid') after reader closed")
+        Sources.changed("hybrid")
+        return true
+    end
+    return false
+end
+
 function M.installSourceForwarding()
+    if _source_forwarder_installed then return end
     local ok_s, Sources = pcall(require, "lib/bookshelf_sources")
     if ok_s and Sources and type(Sources.onChanged) == "function" then
+        _source_forwarder_installed = true
         Sources.onChanged("hybrid_forwarder", function(id)
             if id == "komga" or id == "opds" then
+                if isReaderActive() then
+                    _pending_source_refresh = true
+                    debugLog("[FORWARD] deferred sourceChanged(" .. tostring(id) .. ") while reader active")
+                    return
+                end
                 logger.info("[Hybrid] Forwarding sourceChanged(" .. tostring(id) .. ") -> Sources.changed('hybrid')")
                 debugLog("[FORWARD] sourceChanged(" .. tostring(id) .. ") -> Sources.changed('hybrid')")
                 if UIManager and UIManager.nextTick then
                     UIManager:nextTick(function()
+                        if isReaderActive() then
+                            _pending_source_refresh = true
+                            return
+                        end
                         Sources.changed("hybrid")
                     end)
                 else
