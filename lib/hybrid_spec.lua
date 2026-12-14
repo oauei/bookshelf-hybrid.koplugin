@@ -1382,9 +1382,37 @@ local SPEC = {
     end,
 }
 
--- Fetch wrapper: per-fetch memo scope (see Dedup.beginFetchScope) + slow-fetch timing log.
+local _pending_source_refresh = false
+local _source_forwarder_installed = false
+local _last_fetch_cache = {}
+
+local function isReaderActive()
+    local ok_r, ReaderUI = pcall(require, "apps/reader/readerui")
+    return ok_r and ReaderUI and ReaderUI.instance ~= nil
+end
+
+local function makeFetchCacheKey(drill, offset, limit)
+    local kind = (type(drill) == "table" and drill.kind) or "root"
+    local id = (type(drill) == "table" and (drill.series_id or drill.komga_series_id or drill.path or drill.feed_url or drill.label)) or ""
+    return tostring(kind) .. "|" .. tostring(id) .. "|" .. tostring(offset or "") .. "|" .. tostring(limit or "")
+end
+
+-- Fetch wrapper: per-fetch memo scope (see Dedup.beginFetchScope) + slow-fetch timing log
+-- + mid-reading short-circuit so hidden Bookshelf rebuilds never stall ReaderUI.
 local _fetch_impl = SPEC.fetch
 SPEC.fetch = function(source, drill, offset, limit)
+    local effective_drill = drill or (type(source) == "table" and source.drill) or nil
+    local cache_key = makeFetchCacheKey(effective_drill, offset, limit)
+    if isReaderActive() then
+        _pending_source_refresh = true
+        debugLog("[FETCH DEFERRED] skipped hidden hybrid fetch while ReaderUI is active key=" .. cache_key)
+        local cached = _last_fetch_cache[cache_key]
+        if cached then
+            return unpack(cached.vals, 1, cached.n)
+        end
+        return { books = {}, total = 0, more = false }
+    end
+
     local ok_t, ttime = pcall(require, "ui/time")
     local t0 = (ok_t and ttime and ttime.now) and ttime.now() or nil
     local c0 = os.clock()
@@ -1415,15 +1443,16 @@ SPEC.fetch = function(source, drill, offset, limit)
     if not packed[1] then
         error(packed[2], 0)
     end
-    return unpack(packed, 2, table.maxn(packed))
-end
-
-local _pending_source_refresh = false
-local _source_forwarder_installed = false
-
-local function isReaderActive()
-    local ok_r, ReaderUI = pcall(require, "apps/reader/readerui")
-    return ok_r and ReaderUI and ReaderUI.instance ~= nil
+    local max_n = table.maxn(packed)
+    local ret_n = math.max(0, max_n - 1)
+    if ret_n > 0 then
+        local vals = {}
+        for i = 1, ret_n do
+            vals[i] = packed[i + 1]
+        end
+        _last_fetch_cache[cache_key] = { n = ret_n, vals = vals }
+    end
+    return unpack(packed, 2, max_n)
 end
 
 local function isBookshelfHidden()
