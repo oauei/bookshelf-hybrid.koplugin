@@ -1388,13 +1388,43 @@ local _last_fetch_cache = {}
 
 local function isReaderActive()
     local ok_r, ReaderUI = pcall(require, "apps/reader/readerui")
-    return ok_r and ReaderUI and ReaderUI.instance ~= nil
+    if not (ok_r and ReaderUI and ReaderUI.instance ~= nil) then
+        return false
+    end
+    -- Bookshelf 6.8+ Hot Parking keeps ReaderUI.instance alive underneath a visible Bookshelf.
+    local ok_p, Park = pcall(require, "lib/bookshelf_reader_park")
+    if ok_p and Park and type(Park.isParked) == "function" then
+        local ok_pk, parked = pcall(Park.isParked)
+        if ok_pk and parked then
+            return false
+        end
+    end
+    local stack = UIManager and UIManager._window_stack
+    if type(stack) == "table" and #stack > 0 then
+        local reader_idx, shelf_idx = nil, nil
+        for i = 1, #stack do
+            local entry = stack[i]
+            local w = (type(entry) == "table" and entry.widget) or entry
+            if type(w) == "table" then
+                if w == ReaderUI.instance or w.name == "ReaderUI" then
+                    reader_idx = i
+                elseif w.name == "BookshelfWidget" or w._bookshelf_widget or w._is_bookshelf_widget then
+                    shelf_idx = i
+                end
+            end
+        end
+        if shelf_idx and (not reader_idx or shelf_idx > reader_idx) then
+            return false
+        end
+    end
+    return true
 end
 
-local function makeFetchCacheKey(drill, offset, limit)
+local function makeFetchCacheKey(source, drill, offset, limit)
     local kind = (type(drill) == "table" and drill.kind) or "root"
     local id = (type(drill) == "table" and (drill.series_id or drill.komga_series_id or drill.path or drill.feed_url or drill.label)) or ""
-    return tostring(kind) .. "|" .. tostring(id) .. "|" .. tostring(offset or "") .. "|" .. tostring(limit or "")
+    local shelf_key = buildShelfCacheKey(type(source) == "table" and source or {}, tostring(kind) .. "|" .. tostring(id))
+    return shelf_key .. "|" .. tostring(offset or "") .. "|" .. tostring(limit or "")
 end
 
 -- Fetch wrapper: per-fetch memo scope (see Dedup.beginFetchScope) + slow-fetch timing log
@@ -1402,7 +1432,7 @@ end
 local _fetch_impl = SPEC.fetch
 SPEC.fetch = function(source, drill, offset, limit)
     local effective_drill = drill or (type(source) == "table" and source.drill) or nil
-    local cache_key = makeFetchCacheKey(effective_drill, offset, limit)
+    local cache_key = makeFetchCacheKey(source, effective_drill, offset, limit)
     if isReaderActive() then
         _pending_source_refresh = true
         debugLog("[FETCH DEFERRED] skipped hidden hybrid fetch while ReaderUI is active key=" .. cache_key)

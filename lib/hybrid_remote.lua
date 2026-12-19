@@ -1255,7 +1255,36 @@ end
 
 local function isReaderActive()
     local ok_r, ReaderUI = pcall(require, "apps/reader/readerui")
-    return ok_r and ReaderUI and ReaderUI.instance ~= nil
+    if not (ok_r and ReaderUI and ReaderUI.instance ~= nil) then
+        return false
+    end
+    local ok_p, Park = pcall(require, "lib/bookshelf_reader_park")
+    if ok_p and Park and type(Park.isParked) == "function" then
+        local ok_pk, parked = pcall(Park.isParked)
+        if ok_pk and parked then
+            return false
+        end
+    end
+    local ok_ui, UIManager = pcall(require, "ui/uimanager")
+    local stack = ok_ui and UIManager and UIManager._window_stack
+    if type(stack) == "table" and #stack > 0 then
+        local reader_idx, shelf_idx = nil, nil
+        for i = 1, #stack do
+            local entry = stack[i]
+            local w = (type(entry) == "table" and entry.widget) or entry
+            if type(w) == "table" then
+                if w == ReaderUI.instance or w.name == "ReaderUI" then
+                    reader_idx = i
+                elseif w.name == "BookshelfWidget" or w._bookshelf_widget or w._is_bookshelf_widget then
+                    shelf_idx = i
+                end
+            end
+        end
+        if shelf_idx and (not reader_idx or shelf_idx > reader_idx) then
+            return false
+        end
+    end
+    return true
 end
 
 local function isHealthReachableForCovers()
